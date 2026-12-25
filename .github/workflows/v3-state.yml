@@ -1,0 +1,62 @@
+name: V3 加密状态验证
+run-name: V3 · ${{ inputs.mode }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "默认只读演练。session 模式仅核对登录和置顶。"
+        required: true
+        type: choice
+        default: demo-read
+        options:
+          - demo-read
+          - demo-init
+          - demo-next
+          - demo-expired
+          - session-init
+          - session-check
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v3-state-single-writer
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'Su-Drachen/douyin_auto' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner &&
+      github.ref == 'refs/heads/main' &&
+      github.run_attempt == '1'
+    runs-on: windows-2025
+    environment: v3-state-test
+    timeout-minutes: 10
+    env:
+      PYTHONUTF8: "1"
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/v2/browser
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: 安装依赖
+        run: 'python -m pip install --only-binary=:all: -r v3/requirements.txt'
+      - name: 安装 Chromium
+        run: python -m playwright install --no-shell chromium
+      - name: 离线回归
+        run: python -B -u v3/test_store.py
+      - name: 验证状态
+        timeout-minutes: 5
+        env:
+          V3_MODE: ${{ inputs.mode }}
+          V3_GIST_ID: ${{ secrets.V3_GIST_ID }}
+          V3_KEY: ${{ secrets.V3_KEY }}
+          V3_GIST_TOKEN: ${{ inputs.mode != 'demo-read' && secrets.V3_GIST_TOKEN || '' }}
+          V3_INITIAL_STATE: ${{ inputs.mode == 'session-init' && secrets.V3_INITIAL_STATE || '' }}
+        run: python -B -u v3/run.py
