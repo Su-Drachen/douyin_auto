@@ -1,0 +1,25 @@
+{
+  "cookies": [
+    {
+      "name": "theme",
+      "value": "dark",
+      "domain": "v2-test.invalid",
+      "path": "/",
+      "expires": -1,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "Strict"
+    }
+  ],
+  "origins": [
+    {
+      "origin": "https://v2-test.invalid",
+      "localStorage": [
+        {
+          "name": "view",
+          "value": "compact"
+        }
+      ]
+    }
+  ]
+}

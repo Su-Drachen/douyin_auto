@@ -1,7 +1,9 @@
 """检查官方登录界面和托管机存储隔离。无账号输入、截图、会话导出或聊天操作。"""
 
+import json
 import os
 from pathlib import Path
+import re
 import sys
 import time
 from urllib.parse import urlsplit
@@ -41,12 +43,60 @@ def marker(pw, profile, *, write):
         verify.close_and_wait(ctx, verify.browser_pid(ctx))
 
 
+def check_preferences(pw):
+    """只验证固定虚构源的两条显示偏好。浏览器和真实登录页完全分开。"""
+    fixture = Path(__file__).parent / "fixtures" / "offline-preferences.json"
+    data = json.loads(fixture.read_text(encoding="utf-8"))
+    allowed = {
+        "cookies": [{"name": "theme", "value": "dark", "domain": "v2-test.invalid",
+                     "path": "/", "expires": -1, "httpOnly": False, "secure": True,
+                     "sameSite": "Strict"}],
+        "origins": [{"origin": MARKER_URL.rstrip("/"),
+                     "localStorage": [{"name": "view", "value": "compact"}]}],
+    }
+    if data != allowed:
+        sys.exit("测试数据不符合固定的离线示例，拒绝载入。")
+    browser = pw.chromium.launch(headless=True, executable_path=pw.chromium.executable_path)
+    try:
+        ctx = browser.new_context(offline=True, storage_state=data, service_workers="block")
+        ctx.route("**/*", lambda r: r.fulfill(content_type="text/html", body="<p>V2</p>")
+                  if r.request.url == MARKER_URL else r.abort())
+        page = ctx.new_page()
+        page.goto(MARKER_URL, timeout=15000)
+        theme, view = page.evaluate("""() => [
+            document.cookie === 'theme=dark', localStorage.getItem('view') === 'compact'
+        ]""")
+        print("离线导入主题 Cookie", theme, "视图 localStorage", view)
+        if not (theme and view):
+            sys.exit("未能读回两项测试偏好。")
+    finally:
+        browser.close()
+
+
+def open_login_panel(page):
+    """只允许点击未登录页面中唯一的登录入口，禁止提交表单。"""
+    if not verify.is_chat(page.url):
+        return False
+    if page.locator('input[type=tel]:visible, input[type=password]:visible, '
+                    'input[placeholder*="手机号"]:visible, [class*="login-modal" i]:visible').count():
+        return False
+    entry = page.locator('button:visible, [role=button]:visible').filter(
+        has_text=re.compile(r"^\s*登录\s*$"))
+    if entry.count() != 1 or not entry.evaluate("e => !e.closest('form') && !e.form"):
+        return False
+    if not verify.is_chat(page.url) or page.evaluate(verify.PROBE)["challenge"]:
+        return False
+    entry.click(timeout=3000)
+    return True
+
+
 def probe(page):
     """登录页只读取界面布尔信号，不读取二维码内容、用户身份或聊天数据。"""
     response = page.goto(verify.CHAT, wait_until="commit", timeout=45000)
     status = response.status if response else 0
     deadline = time.monotonic() + 40
     login_since = None
+    attempted = False
     while time.monotonic() < deadline:
         parsed = urlsplit(page.url)
         if parsed.scheme != "https" or parsed.netloc not in {"douyin.com", "www.douyin.com"}:
@@ -63,6 +113,14 @@ def probe(page):
         if state == "login" or qr:
             login_since = login_since or time.monotonic()
             if time.monotonic() - login_since >= 5:
+                if not qr and not attempted and 200 <= status < 400:
+                    attempted = True
+                    opened = open_login_panel(page)
+                    print("已点击唯一登录入口", opened)
+                    if opened:
+                        login_since = None
+                        page.wait_for_timeout(1000)
+                        continue
                 return status, "login", qr
         else:
             login_since = None
@@ -83,6 +141,7 @@ def main():
         print("本次重启后读回离线标记", reopened)
         if not reopened:
             sys.exit("离线标记未通过本次重启验证。")
+        check_preferences(pw)
 
         # 真实页面始终使用独立临时上下文，关闭后丢弃所有站点数据。
         browser = pw.chromium.launch(headless=False, chromium_sandbox=True)
