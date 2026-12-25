@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "v2"))
 import verify
 import session_check
 from probe_login import probe
+import diagnosis
+import redact
 
 REPO = "Su-Drachen/douyin_auto"
 OWNER = REPO.split("/")[0]
@@ -87,29 +89,115 @@ def screen(page, emit):
     raise Stop("login_not_visible")
 
 
-def inspect(page, *, first):
-    deadline = time.monotonic() + (210 if first else 60)
-    last, since = None, 0
-    while time.monotonic() < deadline:
+class Report:
+    def __init__(self, folder, viewer):
+        self.folder = folder
+        self.viewer = viewer
+        self.lines = []
+
+    def note(self, line):
+        if not self.lines or line != self.lines[-1]:
+            self.lines.append(line)
+            if len(self.lines) > 60:
+                del self.lines[20]
+
+    def publish(self, png, purpose="login"):
+        data = seal_frame(self.viewer, png, os.environ["GITHUB_RUN_ID"],
+                          os.environ["GITHUB_SHA"], purpose=purpose)
+        write_file(self.folder, "screen.enc" if purpose == "login" else "diagnostic.enc", data)
+
+    def observe(self, page, stage):
         guard(len(page.context.pages) == 1 and not page.is_closed(), "unexpected_tab")
-        guard(verify.is_chat(page.url), "unexpected_page")
-        state = verify.observe(page.context)[0]
+        guard(diagnosis.official(page.url), "unexpected_page")
+        state = diagnosis.observe(page)
+        self.note(diagnosis.summary(stage, state))
+        return diagnosis.status(state)
+
+    def after_scan(self, page):
+        # The owner can acknowledge in the local window or through the operator.
+        # An acknowledgement controls timing only and never counts as a login.
+        start = time.monotonic()
+        stable, changed = None, start
+        reason = "deadline"
+        while time.monotonic() - start < 200:
+            try:
+                current = self.observe(page, "waiting")
+            except Error:
+                page.wait_for_timeout(400)
+                continue
+            if current != stable:
+                stable, changed = current, time.monotonic()
+            if (self.folder / "ack").exists():
+                reason = "owner"
+                break
+            if current in ("list_ready", "verification_required") and time.monotonic()-changed >= 3:
+                reason = "page"
+                break
+            page.wait_for_timeout(500)
+        self.note("capture_" + reason)
+        page.wait_for_timeout(3200 if reason == "owner" else 600)
+        for _ in range(3):
+            try:
+                observed = self.observe(page, "snapshot")
+                try:
+                    masked = redact.capture(page)
+                except (Error, RuntimeError):
+                    self.note("masked_capture_blocked")
+                    page.wait_for_timeout(500)
+                    continue
+                guard(diagnosis.official(page.url), "unexpected_page")
+                self.publish(masked, "diagnostic")
+                return reason, observed
+            except Error:
+                page.wait_for_timeout(650)
+        # Never publish an unmasked fallback. The read-only checks are independent.
+        self.note("masked_capture_unavailable")
+        return reason, self.observe(page, "no_image")
+
+
+def open_chat(page):
+    response = page.goto(verify.CHAT, wait_until="commit", timeout=45000)
+    guard(response is not None and response.status < 400, "chat_http_error")
+
+
+def inspect(page, report, *, first):
+    stage = "initial" if first else "restart"
+    deadline = time.monotonic() + 60
+    last = None
+    since = time.monotonic()
+    while time.monotonic() < deadline:
+        try:
+            state = report.observe(page, stage)
+        except Error:
+            page.wait_for_timeout(450)
+            continue
         if state != last:
             last, since = state, time.monotonic()
         elapsed = time.monotonic() - since
-        guard(state != "challenge", "verification_required")
-        if not first and state == "login" and elapsed > 12:
-            raise Stop("login_required_after_restart")
-        if state == "ready" and elapsed >= 5:
-            status, name = session_check.inspect_pin(page)
-            guard(status == "unique", status)
-            guard(verify.observe(page.context)[0] == "ready", "state_changed")
+        guard(state != "verification_required", stage + "_verification_required")
+        if state == "list_ready" and elapsed >= 5:
+            result, name = session_check.inspect_pin(page)
+            report.note(stage + "_pin_" + result)
+            guard(result == "unique", stage + "_" + result)
+            guard(report.observe(page, stage + "_final") == "list_ready", "state_changed")
             return name
+        if elapsed > 14:
+            # A one-time read-only navigation can distinguish a stale login panel
+            # from a session that really cannot load the chat page.
+            if stage == "initial" and state in ("outside_chat", "login_panel", "no_list_detected",
+                                                 "search_without_rows"):
+                stage, last = "recheck", None
+                report.note("reopen_chat_once")
+                open_chat(page)
+                continue
+            if state == "login_panel" and not first:
+                raise Stop("login_required_after_restart")
+            raise Stop(stage + "_" + state)
         page.wait_for_timeout(400)
-    raise Stop("login_timeout" if first else "restart_unconfirmed")
+    raise Stop(stage + "_unstable")
 
 
-def phase(pw, profile, emit):
+def phase(pw, profile, report, *, first):
     ctx = pw.chromium.launch_persistent_context(
         str(profile), headless=False, chromium_sandbox=True, viewport=dict(zip(("width","height"),SIZE)),
         device_scale_factor=1, locale="zh-CN", accept_downloads=False, timeout=45000)
@@ -118,12 +206,14 @@ def phase(pw, profile, emit):
         pid = verify.browser_pid(ctx)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.set_default_timeout(4000)
-        if emit is not None:
-            screen(page, emit)
+        if first:
+            screen(page, report.publish)
+            reason, state = report.after_scan(page)
+            guard(state != "verification_required", "initial_verification_required")
+            guard(reason != "deadline" or state == "list_ready", "unconfirmed_" + state)
         else:
-            response = page.goto(verify.CHAT, wait_until="commit", timeout=45000)
-            guard(response is not None and response.status < 400, "restart_http_error")
-        return pid, inspect(page, first=emit is not None)
+            open_chat(page)
+        return pid, inspect(page, report, first=first)
     finally:
         if pid is None:
             ctx.close()
@@ -133,19 +223,20 @@ def phase(pw, profile, emit):
 
 def run(folder):
     gate(os.environ)
-    viewer = os.environ.pop("VIEWER")
-    def publish(image):
-        sealed = seal_frame(viewer, image, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_SHA"])
-        write_file(folder, "screen.enc", sealed)
-
-    with TemporaryDirectory(prefix="browser-", dir=folder) as tmp, sync_playwright() as pw:
-        profile = Path(tmp)
-        guard(not any(profile.iterdir()), "not_fresh")
-        first, name = phase(pw, profile, publish)
-        write_file(folder, "first.ok", b"unique")
-        second, again = phase(pw, profile, None)
-        guard(first != second, "same_process")
-        guard(again == name, "pin_changed")
+    report = Report(folder, os.environ.pop("VIEWER"))
+    try:
+        with TemporaryDirectory(prefix="browser-", dir=folder) as tmp, sync_playwright() as pw:
+            profile = Path(tmp)
+            guard(not any(profile.iterdir()), "not_fresh")
+            first, name = phase(pw, profile, report, first=True)
+            write_file(folder, "first.ok", b"unique")
+            report.note("first_closed")
+            second, again = phase(pw, profile, report, first=False)
+            guard(first != second, "same_process")
+            guard(again == name, "pin_changed")
+            report.note("second_closed")
+    finally:
+        write_file(folder, "signals.txt", "\n".join(report.lines).encode("ascii"))
     return "restart_pin_match"
 
 

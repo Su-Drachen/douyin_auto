@@ -11,6 +11,8 @@ from playwright.sync_api import sync_playwright
 import display
 import frame
 import viewer
+import diagnosis
+import redact
 
 SHA = "d" * 40
 FIXTURE = "https://example.invalid/"
@@ -45,6 +47,14 @@ class DisplayTests(unittest.TestCase):
         with zipfile.ZipFile(data, "w") as archive:
             archive.writestr("screen.enc", sealed)
         self.assertEqual(frame.open_frame(private,viewer.unpack(data.getvalue()),"1024",SHA),png)
+        with self.assertRaises(Exception):
+            frame.open_frame(private, sealed, "1024", SHA, purpose="diagnostic")
+        masked = frame.seal_frame(public,png,"1024",SHA,purpose="diagnostic")
+        self.assertEqual(frame.open_frame(private,masked,"1024",SHA,purpose="diagnostic"),png)
+        with self.assertRaises(Exception):
+            frame.open_frame(private,masked,"1024",SHA)
+        with self.assertRaises(ValueError):
+            viewer.unpack(data.getvalue(), "diagnostic")
         for key, run in [(private, "1023"),(frame.generate()[0], "1024")]:
             with self.assertRaises(Exception):
                 frame.open_frame(key,sealed,run,SHA)
@@ -71,6 +81,65 @@ class DisplayTests(unittest.TestCase):
                 finally:
                     display.verify.close_and_wait(ctx, ids[-1])
             self.assertNotEqual(*ids)
+
+    def test_ui(self):
+        with sync_playwright() as pw, pw.chromium.launch(
+                executable_path=pw.chromium.executable_path, headless=True) as browser:
+            page = browser.new_page(offline=True, viewport=dict(zip(("width","height"),frame.SIZE)))
+            page.route("**/*", lambda r: r.fulfill(content_type="text/html",body="<p>Fixture</p>")
+                       if r.request.url==FIXTURE else r.abort())
+            page.goto(FIXTURE)
+            row = '''<div data-index="0"><div class="conversationConversationItemwrapper
+                      conversationConversationItemisStickOnTop">
+                      <div class="conversationConversationItemtitle">Fixture</div></div></div>'''
+            with patch.object(diagnosis, "official",return_value=True), \
+                    patch.object(display.verify,"is_chat",return_value=True):
+                for html, status in [
+                    ("<p>扫码登录</p>","login_panel"),
+                    ("<p>请在手机上确认登录</p>","phone_confirmation_pending"),
+                    ("<p>二维码已失效</p>","qr_expired"),
+                    ("<p>网络异常</p>","page_error"),
+                    ('<input placeholder="搜索">',"search_without_rows"),
+                    ('<p>安全验证</p>'+row,"verification_required"),
+                    ('<p>密码登录</p>'+row,"login_panel"),
+                    (row,"list_ready")]:
+                    with self.subTest(status=status):
+                        page.set_content(html)
+                        signals = diagnosis.observe(page)
+                        self.assertEqual(diagnosis.status(signals), status)
+                        self.assertNotIn("Fixture", diagnosis.summary("test", signals))
+                self.assertEqual(signals["old"], "waiting")
+                self.assertEqual(signals["pins"],1)
+                self.assertTrue(signals["top"] and signals["first"])
+                frame.validate(redact.capture(page))
+                self.assertEqual(display.session_check.inspect_pin(page), ("unique", "Fixture"))
+                page.set_content(row + row)
+                self.assertEqual(diagnosis.observe(page)["pins"],2)
+                self.assertNotEqual(display.session_check.inspect_pin(page)[0],"unique")
+                page.set_content(row.replace("conversationConversationItemisStickOnTop",""))
+                self.assertEqual(display.session_check.inspect_pin(page)[0],"no_pin")
+
+    def test_confirmation_does_not_assume_success(self):
+        with TemporaryDirectory() as tmp, sync_playwright() as pw, pw.chromium.launch(
+                executable_path=pw.chromium.executable_path, headless=True) as browser:
+            page = browser.new_page(offline=True, viewport=dict(zip(("width","height"),frame.SIZE)))
+            page.set_content("<div>安全验证</div>")
+            folder = Path(tmp)
+            (folder/"ack").touch()
+            key,public=frame.generate()
+            report=display.Report(folder,public)
+            with patch.object(diagnosis,"official",return_value=True), \
+                    patch.dict(os.environ,GITHUB_RUN_ID="1024",GITHUB_SHA=SHA):
+                self.assertEqual(report.after_scan(page),("owner","verification_required"))
+            self.assertNotIn("first_closed", report.lines)
+            payload=(folder/"diagnostic.enc").read_bytes()
+            frame.validate(frame.open_frame(key,payload,"1024",SHA,purpose="diagnostic"))
+            with patch.object(diagnosis, "official", return_value=True), \
+                    patch.object(redact,"capture",side_effect=RuntimeError("protected")), \
+                    patch.object(report,"publish") as publish, patch.object(page, "wait_for_timeout"):
+                self.assertEqual(report.after_scan(page),("owner","verification_required"))
+                publish.assert_not_called()
+                self.assertIn("masked_capture_unavailable",report.lines)
 
 
 if __name__ == "__main__":

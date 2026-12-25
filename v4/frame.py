@@ -1,4 +1,4 @@
-"""One frame per verified owner workflow. Only the viewer has the ephemeral key."""
+"""Keep the short-lived login screen separate from the redacted diagnostic image."""
 import base64
 import re
 import struct
@@ -23,10 +23,12 @@ def public_key(encoded):
     return X25519PublicKey.from_public_bytes(base64.urlsafe_b64decode(encoded))
 
 
-def binding(run_id, sha):
+def binding(run_id, sha, purpose):
+    if purpose not in ("login", "diagnostic"):
+        raise ValueError("unexpected screen type")
     if not re.fullmatch("[0-9]{1,24}", run_id) or not re.fullmatch("[0-9a-f]{40}", sha):
         raise ValueError("invalid run")
-    return f"Su-Drachen/douyin_auto/v4-display/{run_id}/{sha}".encode("ascii")
+    return f"Su-Drachen/douyin_auto/v4-display/{run_id}/{sha}/{purpose}".encode("ascii")
 
 
 def validate(png):
@@ -36,18 +38,18 @@ def validate(png):
         raise ValueError("unexpected dimensions")
 
 
-def seal_frame(viewer, png, run_id, sha):
+def seal_frame(viewer, png, run_id, sha, *, purpose="login"):
     validate(png)
     return SUITE.encrypt(struct.pack(">Q", int(time.time())) + png,
-                         public_key(viewer), binding(run_id, sha))
+                         public_key(viewer), binding(run_id, sha, purpose))
 
 
-def open_frame(private, encrypted, run_id, sha):
+def open_frame(private, encrypted, run_id, sha, *, purpose="login"):
     if len(encrypted) > LIMIT + 128:
         raise ValueError("image too large")
-    raw = SUITE.decrypt(encrypted, private, binding(run_id, sha))
+    raw = SUITE.decrypt(encrypted, private, binding(run_id, sha, purpose))
     age = time.time() - struct.unpack(">Q", raw[:8])[0]
-    if not -30 < age < 95:
+    if not -30 < age < (360 if purpose == "diagnostic" else 95):
         raise ValueError("expired")
     validate(raw[8:])
     return raw[8:]

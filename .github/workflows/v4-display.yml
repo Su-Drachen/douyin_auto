@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: browser-display-owner
@@ -58,7 +59,8 @@ jobs:
             Start-Sleep -Milliseconds 450
           }
           Write-Host 'V4_STAGE=private_frame_ready'
-      - name: 仅上传加密文件
+      - name: 上传一次性加密登录画面
+        id: initial
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: screen-${{ github.run_id }}
@@ -66,10 +68,51 @@ jobs:
           retention-days: 1
           compression-level: 0
           if-no-files-found: error
-      - name: 等待本人确认登录
+      - name: 等待本人确认或检测到页面变化
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCREEN_ID: ${{ steps.initial.outputs.artifact-id }}
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'v4-display'
-          $end = [DateTime]::UtcNow.AddSeconds(260)
+          $start = [DateTime]::UtcNow
+          $seen = $false
+          $missing = 0
+          while (-not (Test-Path -LiteralPath "$dir/diagnostic.enc")) {
+            if ((Test-Path -LiteralPath "$dir/result.txt") -or [DateTime]::UtcNow -gt $start.AddSeconds(230)) { break }
+            if (-not (Test-Path -LiteralPath "$dir/ack")) {
+              $meta = & gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/artifacts" --jq '.artifacts | map(.id) | @json' 2>$null
+              if ($LASTEXITCODE -eq 0 -and $meta -match '^\[[0-9,]*\]$') {
+                if (@($meta | ConvertFrom-Json) -contains [long]$env:SCREEN_ID) {
+                  $seen = $true
+                  $missing = 0
+                } else {
+                  $missing++
+                  if ($seen -or ($missing -ge 3 -and [DateTime]::UtcNow -gt $start.AddSeconds(20))) {
+                    New-Item -Path "$dir/ack" -ItemType File | Out-Null
+                  }
+                }
+              }
+            }
+            Start-Sleep -Seconds 2
+          }
+          if (Test-Path -LiteralPath "$dir/diagnostic.enc") {
+            "ready=yes" >> $env:GITHUB_OUTPUT
+            Write-Host 'V4_STAGE=diagnostic_ready'
+          }
+        id: snapshot
+      - name: 上传遮挡后的加密诊断画面
+        if: steps.snapshot.outputs.ready == 'yes'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: diagnostic-${{ github.run_id }}
+          path: ${{ runner.temp }}/v4-display/diagnostic.enc
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - name: 核对登录、置顶和首次进程退出
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'v4-display'
+          $end = [DateTime]::UtcNow.AddSeconds(145)
           while (-not (Test-Path -LiteralPath "$dir/first.ok")) {
             if (Test-Path -LiteralPath "$dir/result.txt") {
               $result = Get-Content -LiteralPath "$dir/result.txt" -Raw
@@ -91,3 +134,12 @@ jobs:
           $result = Get-Content -LiteralPath "$dir/result.txt" -Raw
           if ($result -cmatch '^[a-zA-Z_]+$') { Write-Host "V4_RESULT=$result" }
           if ($result -cne 'restart_pin_match') { throw 'Restart not confirmed' }
+      - name: 输出不含会话内容的界面状态
+        if: always()
+        run: |
+          $file = Join-Path $env:RUNNER_TEMP 'v4-display/signals.txt'
+          if (Test-Path -LiteralPath $file) {
+            foreach ($line in Get-Content -LiteralPath $file) {
+              if ($line -cmatch '^[a-z0-9_=,]{1,240}$') { Write-Host "V4_UI=$line" }
+            }
+          }
