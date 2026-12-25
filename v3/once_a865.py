@@ -28,7 +28,7 @@ def authorized(env, sha):
         "GITHUB_REPOSITORY": REPO, "GITHUB_EVENT_NAME": "workflow_dispatch",
         "GITHUB_REF": "refs/heads/main", "GITHUB_ACTOR": REPO.split("/")[0],
         "GITHUB_TRIGGERING_ACTOR": REPO.split("/")[0], "GITHUB_SHA": sha,
-        "GITHUB_RUN_NUMBER": "1", "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_RUN_NUMBER": "2", "GITHUB_RUN_ATTEMPT": "1",
         "RUNNER_ENVIRONMENT": "github-hosted",
         "GITHUB_WORKFLOW_REF": REPO + "/.github/workflows/v3-once-a865.yml@refs/heads/main",
     }
