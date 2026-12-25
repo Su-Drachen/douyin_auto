@@ -94,6 +94,16 @@ class StoreTests(unittest.TestCase):
         with self.assertRaisesRegex(Stop, "read_only"):
             g.request(b"not allowed")
 
+    def test_read_only_expiry_gate(self):
+        self.init()
+        previous = self.g.read()
+        with patch("checks.Demo.build", return_value=self.data), \
+                patch("checks.Demo.validate", return_value=False), \
+                patch.object(self.g, "write", side_effect=AssertionError("write blocked")):
+            outcome = demo_run(self.v, Mock(), "demo-expired")
+        self.assertEqual(outcome, ("expired_unchanged", 1))
+        self.assertEqual(previous, self.g.read())
+
     def test_login_and_pin_must_pass_in_both_contexts(self):
         sample = {"state": {"cookies": [{"domain": ".douyin.com", "name": "demo", "value": "fake"}],
                             "origins": []}, "key": "00" * 32, "expected": "demo"}

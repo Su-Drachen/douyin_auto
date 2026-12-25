@@ -23,7 +23,7 @@ def main():
             os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and
             os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "wrong_environment")
     require(gist_id and key, "missing_configuration")
-    read_only = mode == "demo-read"
+    read_only = mode in {"demo-read", "demo-expired"}
     require(token or read_only, "missing_gist_token")
     live = mode.startswith("session-")
     gist = Gist(gist_id, SESSION if live else DEMO, cli=None if read_only else "gh", token=token)

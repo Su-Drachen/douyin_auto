@@ -57,6 +57,6 @@ jobs:
           V3_MODE: ${{ inputs.mode }}
           V3_GIST_ID: ${{ secrets.V3_GIST_ID }}
           V3_KEY: ${{ secrets.V3_KEY }}
-          V3_GIST_TOKEN: ${{ inputs.mode != 'demo-read' && secrets.V3_GIST_TOKEN || '' }}
+          V3_GIST_TOKEN: ${{ inputs.mode != 'demo-read' && inputs.mode != 'demo-expired' && secrets.V3_GIST_TOKEN || '' }}
           V3_INITIAL_STATE: ${{ inputs.mode == 'session-init' && secrets.V3_INITIAL_STATE || '' }}
         run: python -B -u v3/run.py
