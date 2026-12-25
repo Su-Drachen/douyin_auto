@@ -22,7 +22,7 @@ def gate(env):
     required = {
         "GITHUB_REPOSITORY": "Su-Drachen/douyin_auto", "GITHUB_EVENT_NAME": "workflow_dispatch",
         "GITHUB_REF": "refs/heads/main", "GITHUB_ACTOR": "Su-Drachen",
-        "GITHUB_TRIGGERING_ACTOR": "Su-Drachen", "GITHUB_RUN_NUMBER": "1",
+        "GITHUB_TRIGGERING_ACTOR": "Su-Drachen", "GITHUB_RUN_NUMBER": "2",
         "GITHUB_RUN_ATTEMPT": "1", "RUNNER_ENVIRONMENT": "github-hosted",
         "GITHUB_WORKFLOW_REF": "Su-Drachen/douyin_auto/.github/workflows/v2-once-7f3c.yml@refs/heads/main",
     }
@@ -30,13 +30,17 @@ def gate(env):
 
 
 def window(page, pid):
+    ensure(verify.is_chat(page.url) and len(page.context.pages) == 1, "page")
+    title = f"V2-session-check-{pid}-"
     page.bring_to_front()
+    page.evaluate("prefix => {document.title = prefix + document.title;}", title)
     deadline = time.monotonic() + 6
     while time.monotonic() < deadline:
-        title = page.title().strip()
-        if title and find_window(title, ("chrome.exe",), pid=pid):
+        if page.title().startswith(title) and find_window(title, ("chrome.exe",), pid=pid):
+            mark("unique_window")
             return Desktop(page, pid, verify.is_chat, window_title=title)
         page.wait_for_timeout(200)
+    mark("window_unavailable")
     raise RuntimeError("window")
 
 
@@ -98,7 +102,9 @@ def run():
                 return "pin_mismatch"
             mark("pin_matched")
             ui = window(page, verify.browser_pid(ctx))
+            mark("calibrated")
             chat = Chat.from_pinned(ui, expected=name)
+            mark("before_select")
             return exercise(chat, message, SingleAttempt(tmp, "7f3c"))
         finally:
             browser.close()
