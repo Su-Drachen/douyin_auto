@@ -6,15 +6,100 @@ _CAPTIONS = (
     "登录", "扫码登录", "扫码成功", "已扫码", "请在手机上确认登录", "登录成功",
     "额外安全验证", "安全验证", "请完成安全验证", "网络异常", "网络错误",
     "二维码已失效", "二维码已过期", "刷新", "重新登录", "重试", "消息", "私信",
-    "验证身份", "身份验证", "请完成以下验证", "人脸验证", "请在手机上确认",
+    "验证身份", "身份验证", "请完成以下验证", "请在手机上确认",
     "登录失败", "请稍后再试", "验证码登录", "密码登录", "登录后免费畅享高清视频",
     "请选择验证方式", "操作频繁", "访问受限", "加载失败", "系统繁忙", "请验证身份",
 )
 
+# A label must consist entirely of known UI words. Only matched literals from this
+# list can be painted. Digits, punctuation, identifiers and descriptions stay hidden.
+_WORDS = """
+使用 通过 用 请 从 进行 来 在 向 去 或 方式 的 与 和 其他 其它 推荐 选择
+验证 认证 识别 校验 确认 授权 登录 登陆 安全 身份 本人 本机 绑定 已绑定 已登录
+手机 号码 手机号 短信 验证码 动态码 语音 电话 来电 接听 接收 发送 获取 移动
+人脸 刷脸 扫脸 活体 实人 实名 信息 身份证 证件 个人 资料 拍摄
+扫 扫码 扫描 扫一扫 二维码 抖音 抖音号 客户端 端 APP App app 应用
+设备 常用 原 可信 受信任 新 旧 其他设备 已有 授信 任一
+密码 登录密码 支付密码 账号 帐号 账户 邮箱 邮件 好友 辅助 帮助
+第三方 微信 QQ 微博 支付宝 银行卡 卡号 人工 申诉 找回 自助 反馈 以上 都无法使用
+无法 验证方式 更换 更多 其他方式 继续 下一步
+""".split()
+
+_METHODS = r"""
+([words, key]) => {
+    const excluded = '[contenteditable],[class*="conversation" i],[class*="messageItem" i],'
+                   + '[class*="nickname" i],input,textarea,script,style';
+    const visible = el => {
+        const b = el.getBoundingClientRect();
+        return el.hasAttribute(key) && !el.closest(excluded) && b.width > 0 && b.height > 0 &&
+            b.top < innerHeight && b.bottom > 0 && b.left < innerWidth && b.right > 0 &&
+            el.checkVisibility({checkOpacity:true, checkVisibilityCSS:true});
+    };
+    const normalize = value => value.replace(/[\s\u200b\ufeff]/gu, '');
+    const heading = /^(身份验证|验证身份|安全验证|请选择验证方式|请选择验证身份的方式)$/;
+    const titles = [...document.querySelectorAll('h1,h2,h3,h4,div,span,p,strong')]
+        .filter(el => visible(el) && el.textContent.length <= 32 && heading.test(normalize(el.innerText)));
+    const title = titles.find(el => {
+        const b = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(b.x+b.width/2, b.y+b.height/2);
+        return hit && (el.contains(hit) || hit.contains(el)) &&
+               !titles.some(other => other!==el && el.contains(other));
+    });
+    if (!title) return [];
+    const label = text => {
+        // Only the method's line. The page may append a masked number or a hint.
+        const value = normalize(text.trim().split(/[\n（(：:，,·•]/u, 1)[0])
+            .replace(/[+\d*＊•●…-]+$/u,'').replace(/[>›》]+$/u,'');
+        if (value.length<2 || value.length>32 || heading.test(value) ||
+            !/(验证|人脸|刷脸|扫脸|实人|实名|身份|扫码|扫一扫|扫描|二维码|手机|短信|账号|帐号|设备|密码|邮件|邮箱|好友|申诉|识别|校验|授权|人工|第三方|其他方式|无法使用)/.test(value))
+            return null;
+        const matches = new Map([[0,'']]);
+        for (let i=0; i<value.length; ++i) {
+            if (!matches.has(i)) continue;
+            for (const word of words)
+                if (value.startsWith(word,i)) matches.set(i+word.length,matches.get(i)+word);
+        }
+        return matches.get(value.length) || null;
+    };
+    const top = title.getBoundingClientRect().bottom;
+    // Walk from the heading to the smallest panel with visible method rows.
+    for (let pane=title.parentElement; pane && pane!==document.body; pane=pane.parentElement) {
+        if (pane.matches(excluded) || pane.querySelector('.conversationConversationItemwrapper')) break;
+        const matches = [];
+        for (const el of pane.querySelectorAll('button,a,li,label,div,p,span,strong,b,section')) {
+            if (el.contains(title) || !visible(el) || el.textContent.length>180) continue;
+            const b = el.getBoundingClientRect();
+            if (b.top<top-2 || b.height>130 || b.width<15) continue;
+            const hit = document.elementFromPoint(b.x+b.width/2, b.y+b.height/2);
+            if (!hit || !(el.contains(hit) || hit.contains(el))) continue;
+            const name=label(el.innerText);
+            if (name) {
+                const row = el.matches('button,[role=button],li,a') ||
+                    (b.width>=150 && b.height>=35 && b.height<=96);
+                matches.push({el,name,box:b,row});
+            }
+        }
+        // Within a row prefer the full label over a nested fragment such as “验证”.
+        matches.sort((a,b)=>b.name.length-a.name.length || Number(b.row)-Number(a.row) ||
+                    a.box.height-b.box.height);
+        const result=[];
+        for (const candidate of matches) {
+            if (result.some(m=>m.el.contains(candidate.el) || candidate.el.contains(m.el) ||
+                Math.abs((m.box.top+m.box.bottom)-(candidate.box.top+candidate.box.bottom))<24))
+                continue;
+            result.push(candidate);
+        }
+        if (result.length) return result.length<=6 ? result : [];
+        if (pane.matches('[role=dialog],[aria-modal=true]')) break;
+    }
+    return [];
+}
+"""
+
 # Preserve Chromium's actual boxes, background colours and borders. Only ordinary
 # HTML containers can paint. Neither page text nor attribute values leave the DOM.
 _PREPARE = r"""
-([key, captions]) => {
+([key, captions, words]) => {
     const root = document.documentElement;
     if (!document.body || innerWidth !== 960 || innerHeight !== 660 ||
         document.fullscreenElement || document.querySelector(':modal, :popover-open'))
@@ -57,18 +142,25 @@ _PREPARE = r"""
             marked.push(el);
         }
 
-        // XPath tests exact, single-node captions in the document. Render only
-        // our own literals, never a value read from a matching node.
+        const methods = (__METHODS__)([words,key]);
+        const baseCount = captions.length;
+        for (const m of methods) captions.push(m.name);
         const strong = `:not(#${key}):not(#${key}):not(#${key})`;
         const rules = [];
         for (const [index, caption] of captions.entries()) {
-            const matches = document.evaluate(
-                `//*[not(*) and count(text())=1 and normalize-space(.)='${caption}']`,
-                document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-            for (let i = 0; i < matches.snapshotLength; ++i) {
-                const el = matches.snapshotItem(i);
-                if (el.hasAttribute(key) && el.checkVisibility({checkOpacity:true, checkVisibilityCSS:true}))
-                    el.setAttribute(key, String(index));
+            if (index >= baseCount) {
+                const target = methods[index-baseCount].el;
+                for (const sub of target.querySelectorAll(`[${key}]`)) sub.setAttribute(key,'');
+                target.setAttribute(key, String(index));
+            } else {
+                const matches = document.evaluate(
+                    `//*[not(*) and count(text())=1 and normalize-space(.)='${caption}']`,
+                    document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+                for (let i = 0; i < matches.snapshotLength; ++i) {
+                    const el = matches.snapshotItem(i);
+                    if (el.hasAttribute(key) && el.checkVisibility({checkOpacity:true, checkVisibilityCSS:true}))
+                        el.setAttribute(key, String(index));
+                }
             }
             const selector = `${strong}[${key}="${index}"]`;
             rules.push(`${selector}::after {
@@ -120,7 +212,8 @@ _PREPARE = r"""
                     s.backgroundImage !== 'none' || s.borderImageSource !== 'none' ||
                     s.maskImage !== 'none' || s.content !== 'normal' ||
                     getComputedStyle(el, '::before').content !== 'none' ||
-                    (!el.getAttribute(key) && getComputedStyle(el, '::after').content !== 'none'))
+                    getComputedStyle(el, '::after').content !== (el.getAttribute(key) ?
+                        JSON.stringify(captions[Number(el.getAttribute(key))]) : 'none'))
                     return false;
             }
             return true;
@@ -132,7 +225,7 @@ _PREPARE = r"""
         throw error;
     }
 }
-"""
+""".replace("__METHODS__", _METHODS)
 
 
 def capture(page) -> bytes:
@@ -142,7 +235,7 @@ def capture(page) -> bytes:
     try:
         session.send("Emulation.setScriptExecutionDisabled", {"value": True})
         try:
-            mask = page.evaluate_handle(_PREPARE, [key, _CAPTIONS])
+            mask = page.evaluate_handle(_PREPARE, [key, _CAPTIONS, _WORDS])
             try:
                 png = page.screenshot(type="png", scale="css", caret="initial", timeout=6500,
                                       style=f"html:not([{key}]) {{opacity:0!important}}")

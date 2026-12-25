@@ -19,6 +19,50 @@ FIXTURE = "https://example.invalid/"
 
 
 class DisplayTests(unittest.TestCase):
+    def test_method_labels_only_in_verification_panel(self):
+        with sync_playwright() as pw, pw.chromium.launch(
+                executable_path=pw.chromium.executable_path, headless=True) as browser:
+            page = browser.new_page(offline=True, viewport=dict(zip(("width","height"),frame.SIZE)))
+            page.set_content("""
+                <style>
+                [role=dialog]{margin:60px auto;width:600px;text-align:center}
+                button{display:block;width:340px;height:58px;margin:16px auto}
+                </style>
+                <div class="conversationConversationItemwrapper">好友辅助验证</div>
+                <section role="dialog">
+                  <h2>身份验证</h2>
+                  <button><span>通过</span><b>手机</b><span>短信验证</span>（100****0000）</button>
+                  <button><span>验证邮箱</span><small>（private@example.invalid）</small></button>
+                  <button>使用登录密码验证</button>
+                  <button>测试昵称的手机验证</button>
+                  <button style="display:none">人脸识别</button>
+                  <input value="654321">
+                </section>
+                <p>微信扫码验证</p>""")
+            def visible_labels():
+                handle = page.evaluate_handle(redact._PREPARE, ["data-test-mask", redact._CAPTIONS, redact._WORDS])
+                try:
+                    self.assertTrue(handle.evaluate("m => m.valid()"))
+                    return page.evaluate("""() => Array.from(document.querySelectorAll('[data-test-mask]'))
+                        .map(e => getComputedStyle(e, '::after').content)
+                        .filter(s => s !== 'none').map(s => JSON.parse(s))""")
+                finally:
+                    handle.evaluate("m => m.cleanup()")
+                    handle.dispose()
+            self.assertEqual(visible_labels(),["身份验证","通过手机短信验证","验证邮箱","使用登录密码验证"])
+            before = redact.capture(page)
+            frame.validate(before)
+            page.evaluate("""() => {
+                const b = document.querySelectorAll("button");
+                b[0].lastChild.textContent = '（199****9999）';
+                b[1].querySelector('small').textContent = '（example@example.invalid）';
+                document.querySelector('input').value = '123456';
+            }""")
+            self.assertEqual(redact.capture(page),before)
+            self.assertEqual(page.locator("[data-test-mask]").count(),0)
+            page.locator("h2").evaluate("e=>e.remove()")
+            self.assertEqual(visible_labels(),[])
+
     def test_environment(self):
         _, public = frame.generate()
         env = dict(GITHUB_REPOSITORY=display.REPO, GITHUB_ACTOR=display.OWNER,
