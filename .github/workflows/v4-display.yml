@@ -11,13 +11,17 @@ on:
         description: Allow one password verification after the owner confirms the QR login
         type: boolean
         default: false
+      save_profile:
+        description: Save the verified site profile encrypted to a new Gist file for this run
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: browser-display-owner
+  group: ${{ inputs.save_profile && 'v3-state-single-writer' || 'browser-display-owner' }}
   cancel-in-progress: false
 
 jobs:
@@ -29,7 +33,7 @@ jobs:
       github.ref == 'refs/heads/main' &&
       github.run_attempt == '1'
     runs-on: windows-2025
-    environment: v4-verification
+    environment: ${{ inputs.save_profile && 'v3-state-test' || 'v4-verification' }}
     timeout-minutes: 12
     env:
       PYTHONUTF8: "1"
@@ -51,11 +55,16 @@ jobs:
           VIEWER: ${{ inputs.viewer }}
           V4_PASSWORD_CHECK: ${{ inputs.verify_password && 'true' || 'false' }}
           V4_LOGIN_PASSWORD: ${{ inputs.verify_password && secrets.V4_LOGIN_PASSWORD || '' }}
+          V4_SAVE_PROFILE: ${{ inputs.save_profile && 'true' || 'false' }}
+          V3_GIST_ID: ${{ inputs.save_profile && secrets.V3_GIST_ID || '' }}
+          V3_KEY: ${{ inputs.save_profile && secrets.V3_KEY || '' }}
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'v4-display'
           New-Item -Path $dir -ItemType Directory -ErrorAction Stop | Out-Null
           $worker = Start-Process -FilePath (Get-Command python.exe).Source -ArgumentList @('-B','-u','v4/display.py') -WorkingDirectory $env:GITHUB_WORKSPACE -WindowStyle Hidden -PassThru
           $env:V4_LOGIN_PASSWORD = $null
+          $env:V3_KEY = $null
+          $env:V3_GIST_ID = $null
           $end = [DateTime]::UtcNow.AddSeconds(125)
           while (-not (Test-Path -LiteralPath "$dir/screen.enc")) {
             if (Test-Path -LiteralPath "$dir/result.txt") {
@@ -147,6 +156,13 @@ jobs:
           $result = Get-Content -LiteralPath "$dir/result.txt" -Raw
           if ($result -cmatch '^[a-zA-Z_]+$') { Write-Host "V4_RESULT=$result" }
           if ($result -cne 'restart_pin_match') { throw 'Restart not confirmed' }
+      - name: 仅新增本次运行的加密配置并回读验证
+        if: success() && inputs.save_profile
+        env:
+          V3_GIST_ID: ${{ secrets.V3_GIST_ID }}
+          V3_KEY: ${{ secrets.V3_KEY }}
+          V3_GIST_TOKEN: ${{ secrets.V3_GIST_TOKEN }}
+        run: python -B -u v4/gist_profile.py
       - name: 输出不含会话内容的界面状态
         if: always()
         run: |

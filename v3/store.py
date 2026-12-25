@@ -62,7 +62,8 @@ class Snapshot:
 class Gist:
     def __init__(self, gist_id, filename, *, cli="gh", token=None):
         require(re.fullmatch(r"[a-f0-9]{32}", gist_id), "bad_gist_id")
-        require(filename in (DEMO, SESSION), "bad_file")
+        require(filename in (DEMO, SESSION) or re.fullmatch(r"v4-[1-9][0-9]{0,19}\.enc\.json", filename),
+                "bad_file")
         self.gist_id = gist_id
         self.filename = filename
         self.cli, self.token = cli, token

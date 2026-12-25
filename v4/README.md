@@ -48,3 +48,34 @@ gh secret delete V4_LOGIN_PASSWORD --repo Su-Drachen/douyin_auto --env v4-verifi
 `V4_UI` 行记录观察阶段、页面状态及固定标志。初次检查为 `initial`，截图时为 `snapshot`，刷新后为 `recheck`，重启后为 `restart`。`old` 仅用于对比旧版判断。`rows` 和 `pins` 取 0、1、2，其中 2 表示至少两条。其余标记 1 表示是，0 表示否。置顶判断只适用于网页已加载的会话，名称匹配不能证明账号身份。
 
 本机启动器只接受已经检查的 main 提交。若仓库升级，请重新审查新版本再更新启动器内的提交号。单次作业的结果不代表不同运行器的 IP、地区或登录保持情况，也不验证私信送达。
+
+## 从 Gist 在另一台运行器检查
+
+此模式单独启用，使用 V3 已有的 `v3-state-test` 环境。请先确认此环境限制为 `main`，且已配置 `V3_GIST_ID`、`V3_GIST_TOKEN` 和 `V3_KEY`。密码验证可选。如果需要，在本机通过 GitHub CLI 临时输入密码，扫码前确认操作属于自己的 GitHub 账号和抖音账号。
+
+```powershell
+gh secret set V4_LOGIN_PASSWORD --repo Su-Drachen/douyin_auto --env v3-state-test
+.\v4\start.cmd --save-profile --verify-password
+```
+
+仅扫码时可直接运行 `.\v4\start.cmd --save-profile`。手机确认后点电脑上的 **手机已确认，允许验证并加密保存**。初次登录和同机重启均通过唯一置顶检查后，V4 使用 V3 的 AES-256-GCM 密钥加密本次专用站点配置，并在原 Gist 新建 `v4-运行编号.enc.json`。文件已存在、版本冲突或状态无法确认时会停止。写入步骤独立于浏览器步骤。看到 `gist_saved_and_verified` 才表示写入和回读校验成功。
+
+配置包括视口、缩放参数、语言、主站 Cookie 和限定名称的站点 localStorage 项。仅保存用于比对的置顶名称和机器名称校验值。不会打包 Windows 用户目录、密码管理器、浏览历史、缓存、IndexedDB 或其他站点配置。登录状态本身仍属敏感数据。[Secret Gist](https://docs.github.com/en/get-started/writing-on-github/editing-and-sharing-content-with-gists/creating-gists) 的链接持有者可读取密文，Gist 有版本历史。请将密钥仅保存在受保护的环境中。
+
+首次作业成功后，移除本次临时密码（如有），再运行独立的只读检查。
+
+```powershell
+gh secret delete V4_LOGIN_PASSWORD --repo Su-Drachen/douyin_auto --env v3-state-test
+$sourceRun = Read-Host "首次成功保存配置的运行编号"
+gh workflow run v4-restore.yml --repo Su-Drachen/douyin_auto --ref main --raw-field "source_run=$sourceRun"
+```
+
+恢复只接受相同代码版本、不同运行编号及不同机器名称。它在空的浏览器配置中导入已验证的站点状态，不注入密码或 Gist 写令牌，不会触发登录、截图、点击会话或回写 Gist。
+
+| 运行标记 | 含义 |
+|---|---|
+| `gist_decrypted_different_runner` | 已核对新机器和来源，解密成功 |
+| `profile_loaded` | 浏览器已导入状态，仍需确认网页是否接受 |
+| `login_required_after_restore`、`restore_verification_required` | 出现登录或身份验证要求，停止 |
+| `restore_pin_changed` | 已识别唯一置顶，但显示名称有变化 |
+| `restored_pin_match` | 更换运行器后会话列表可用，唯一置顶显示名称一致 |

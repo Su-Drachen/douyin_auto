@@ -65,7 +65,7 @@ def unpack(data, purpose="screen"):
             return payload
 
 
-def view_run(executable, sha, *, verify_password=False):
+def view_run(executable, sha, *, verify_password=False, save_profile=False):
     from frame import generate, open_frame
 
     deadline = None
@@ -93,6 +93,8 @@ def view_run(executable, sha, *, verify_password=False):
     private, public = generate()
     print("DISPATCH", flush=True)
     extra = ["--raw-field", "verify_password=true"] if verify_password else []
+    if save_profile:
+        extra += ["--raw-field", "save_profile=true"]
     reply = gh(executable, "workflow", "run", WORKFLOW, "--repo", REPO,
                "--ref", "main", "--raw-field", f"viewer={public}", *extra).decode()
     run_id, = re.findall(
@@ -169,11 +171,11 @@ def view_run(executable, sha, *, verify_password=False):
     deadline = time.monotonic() + 300
     downloaded_id, login = receive("screen")
     deadline = time.monotonic() + 300
-    confirmed = display(run_id, login, verify_password=verify_password)
+    confirmed = display(run_id, login, verify_password=verify_password, save_profile=save_profile)
     del login
     if confirmed:
         acknowledge(downloaded_id)
-    elif verify_password:
+    elif verify_password or save_profile:
         print("NOT_CONFIRMED", flush=True)
         return
     print("WAIT_DIAGNOSTIC", flush=True)
@@ -186,7 +188,7 @@ def view_run(executable, sha, *, verify_password=False):
     display(run_id, diagnostic, diagnostic=True)
 
 
-def display(run_id, png, *, diagnostic=False, verify_password=False):
+def display(run_id, png, *, diagnostic=False, verify_password=False, save_profile=False):
     import tkinter as tk
 
     root = tk.Tk()
@@ -206,11 +208,15 @@ def display(run_id, png, *, diagnostic=False, verify_password=False):
               if diagnostic else "扫码将登录你自己的 GitHub Actions 云端浏览器。请在手机上核实登录设备，禁止转发。")
     if verify_password and not diagnostic:
         notice += "\n点击确认后，若抖音要求身份验证，云端将用本次 Secret 提交一次登录密码。关闭窗口可取消。"
+    if save_profile and not diagnostic:
+        notice += "\n重启验证通过后，将加密保存本站登录配置到你的 Gist，供另一台运行器只读检查。"
     tk.Label(root, text=notice, fg="#942400", pady=7).pack()
     controls = tk.Frame(root)
     controls.pack(side="bottom", pady=4)
     if not diagnostic:
         action = "手机已确认，允许本次密码验证" if verify_password else "手机已确认，查看诊断画面"
+        if save_profile:
+            action = "手机已确认，允许验证并加密保存"
         tk.Button(controls, text=action, command=confirm).pack(side="left", padx=6)
     tk.Button(controls, text=f"关闭窗口  (Esc)   ·   {seconds} 秒后自动关闭",
               command=root.destroy).pack(side="left", padx=6)
@@ -235,11 +241,12 @@ def main():
     parser.add_argument("--sha", required=True)
     parser.add_argument("--gh", required=True)
     parser.add_argument("--verify-password", action="store_true")
+    parser.add_argument("--save-profile", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch("[0-9a-fA-F]{40}", args.sha):
         raise ValueError
     print("CHECK", flush=True)
-    view_run(args.gh, args.sha.lower(), verify_password=args.verify_password)
+    view_run(args.gh, args.sha.lower(), verify_password=args.verify_password, save_profile=args.save_profile)
     print("CLOSED", flush=True)
 
 

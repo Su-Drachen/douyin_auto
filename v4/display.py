@@ -7,13 +7,14 @@ import time
 
 from playwright.sync_api import Error, sync_playwright
 
-from frame import SIZE, public_key, seal_frame
+from frame import public_key, seal_frame
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "v2"))
 import verify
 import session_check
 from probe_login import probe
 import diagnosis
+import gist_profile as profile_store
 import password_check
 import redact
 
@@ -161,10 +162,12 @@ def open_chat(page):
     guard(response is not None and response.status < 400, "chat_http_error")
 
 
-def confirm_scan(page, report, password):
-    reason, state = report.after_scan(page, require_ack=password is not None)
-    if password is not None:
+def confirm_scan(page, report, password, *, save_profile=False):
+    must_ack = password is not None or save_profile
+    reason, state = report.after_scan(page, require_ack=must_ack)
+    if must_ack:
         guard(reason == "owner", "owner_confirmation_missing")
+    if password is not None:
         # The phone confirmation can reach the browser after the viewer signal.
         end = time.monotonic() + 15
         while state in ("login_panel", "phone_confirmation_pending", "no_list_detected") and time.monotonic() < end:
@@ -180,8 +183,8 @@ def confirm_scan(page, report, password):
     guard(reason != "deadline" or state == "list_ready", "unconfirmed_" + state)
 
 
-def inspect(page, report, *, first, allow_reopen=True):
-    stage = "initial" if first else "restart"
+def inspect(page, report, *, first, allow_reopen=True, restored=False):
+    stage = "restore" if restored else ("initial" if first else "restart")
     deadline = time.monotonic() + 60
     last = None
     since = time.monotonic()
@@ -211,17 +214,17 @@ def inspect(page, report, *, first, allow_reopen=True):
                 open_chat(page)
                 continue
             if state == "login_panel" and not first:
-                raise Stop("login_required_after_restart")
+                raise Stop("login_required_after_restore" if restored else "login_required_after_restart")
             raise Stop(stage + "_" + state)
         page.wait_for_timeout(400)
     raise Stop(stage + "_unstable")
 
 
-def phase(pw, profile, report, *, first, password=None):
+def phase(pw, profile, report, *, first, password=None, capture=None):
     guard(first or password is None, "unexpected_restart_secret")
     ctx = pw.chromium.launch_persistent_context(
-        str(profile), headless=False, chromium_sandbox=True, viewport=dict(zip(("width","height"),SIZE)),
-        device_scale_factor=1, locale="zh-CN", accept_downloads=False, timeout=45000)
+        str(profile), headless=False, chromium_sandbox=True, **profile_store.SETTINGS,
+        accept_downloads=False, timeout=45000)
     pid = None
     try:
         pid = verify.browser_pid(ctx)
@@ -229,10 +232,15 @@ def phase(pw, profile, report, *, first, password=None):
         page.set_default_timeout(4000)
         if first:
             screen(page, report.publish)
-            confirm_scan(page, report, password)
+            confirm_scan(page, report, password, save_profile=os.getenv("V4_SAVE_PROFILE") == "true")
         else:
             open_chat(page)
-        return pid, inspect(page, report, first=first, allow_reopen=password is None)
+        name = inspect(page, report, first=first, allow_reopen=password is None)
+        if capture is not None:
+            guard(not first, "unexpected_capture")
+            capture(ctx, name)
+            guard(report.observe(page, "save") == "list_ready", "state_changed")
+        return pid, name
     finally:
         if pid is None:
             ctx.close()
@@ -246,6 +254,19 @@ def run(folder):
     try:
         # Prevent the Playwright driver and both browser processes inheriting the secret.
         password = password_check.take_secret(os.environ)
+        save = os.environ.get("V4_SAVE_PROFILE", "false")
+        guard(save in ("true", "false"), "invalid_mode")
+        capture = None
+        if save == "true":
+            profile_store.check_job(os.environ, "v4-display")
+            vault = profile_store.take_vault(os.environ, os.environ["GITHUB_RUN_ID"])
+            def capture(ctx, detected):
+                guard(detected == name, "pin_changed")
+                data = profile_store.make_snapshot(ctx, detected, os.environ)
+                ciphertext = vault.seal(1, data)
+                guard(vault.open(ciphertext) == (1, data), "codec_failed")
+                write_file(folder, "profile.enc", ciphertext.encode("ascii"))
+                report.note("site_profile_encrypted")
         with TemporaryDirectory(prefix="browser-", dir=folder) as tmp, sync_playwright() as pw:
             profile = Path(tmp)
             guard(not any(profile.iterdir()), "not_fresh")
@@ -253,7 +274,8 @@ def run(folder):
             del password
             write_file(folder, "first.ok", b"unique")
             report.note("first_closed")
-            second, again = phase(pw, profile, report, first=False)
+            options = {"capture": capture} if capture else {}
+            second, again = phase(pw, profile, report, first=False, **options)
             guard(first != second, "same_process")
             guard(again == name, "pin_changed")
             report.note("second_closed")
@@ -266,7 +288,7 @@ if __name__ == "__main__":
     root = Path(os.environ["RUNNER_TEMP"]) / "v4-display"
     try:
         outcome = run(root)
-    except (Stop, password_check.Halt) as exc:
+    except (Stop, password_check.Halt, profile_store.Stop) as exc:
         outcome = str(exc)
     except Error:
         outcome = "browser_error"
