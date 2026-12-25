@@ -44,11 +44,20 @@ jobs:
         if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         run: python -B -u v2/test_pinned.py
 
+      - name: 在模拟页用浏览器内部输入核对收件人、原文和提交次数
+        id: page
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
+        timeout-minutes: 2
+        run: python -B -u v2/test_desktop.py --browser
+
       - name: 在虚构会话中验证 Win32 鼠标、键盘和防重复提交
         id: desktop
         if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         timeout-minutes: 2
-        run: python -B -u v2/test_desktop.py --desktop
+        shell: pwsh
+        run: |
+          Write-Host "Windows interactive = $([Environment]::UserInteractive), session = $((Get-Process -Id $PID).SessionId)"
+          python -B -u v2/test_desktop.py --desktop
 
       - name: 汇总离线结果
         if: ${{ !cancelled() }}
@@ -62,6 +71,7 @@ jobs:
           | 安装 Chromium | ${{ steps.browser.outcome }} |
           | 同一次作业内重启 Chromium 并读回模拟数据 | ${{ steps.restart.outcome }} |
           | 置顶识别、切换和停止条件 | ${{ steps.pinned.outcome }} |
+          | 浏览器内点击、输入和防重复提交 | ${{ steps.page.outcome }} |
           | Win32 点击、中文和表情输入、只提交一次 | ${{ steps.desktop.outcome }} |
 
           全部使用临时浏览器目录和虚构会话。未验证抖音登录、跨作业状态保留或真实消息送达。

@@ -12,7 +12,8 @@ GitHub Actions 在 Windows 上运行 Chromium，用虚构联系人核对置顶�
 | --- | --- |
 | 浏览器重启 | 在同一台临时虚拟机上关闭、重开 Chromium，检查模拟数据和页面状态 |
 | 置顶识别 | 唯一置顶时核对名称和标题，缺少置顶、置顶过多或中途变更时停止 |
-| Windows 桌面 | 在断网的模拟聊天页上选中「松果同学」，输入中文和表情，验证只提交一次 |
+| 浏览器内部输入 | 在断网的模拟聊天页上选中「松果同学」，输入中文和表情，核对收件人、原文和提交次数 |
+| Windows 桌面 | 通过 Win32 鼠标和键盘独立完成相同测试，检查运行器是否提供可用的前台窗口 |
 
 若只有桌面步骤失败，先看前台焦点、可用屏幕尺寸和鼠标命中检查。测试保留窗口保护，遇到焦点丢失会直接失败。结果不能证明真实账号跨作业保持登录、私信送达或火花变化。
 
@@ -27,6 +28,7 @@ $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $PWD 'v2\browser'
 .\.venv\Scripts\python.exe -m playwright install --no-shell chromium
 .\.venv\Scripts\python.exe -X utf8 v2/test_offline.py -v
 .\.venv\Scripts\python.exe -X utf8 v2/test_pinned.py
+.\.venv\Scripts\python.exe -X utf8 v2/test_desktop.py --browser
 ```
 
 下面这项会移动系统鼠标并使用键盘。请保持桌面解锁，不要切换前台窗口。
