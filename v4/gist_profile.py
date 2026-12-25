@@ -75,12 +75,18 @@ def make_snapshot(ctx, name, env):
 def unpack(vault, text, source, env, *, restoring):
     require(text and len(text) <= LIMIT, "missing_or_large_snapshot")
     generation, data = vault.open(text)
+    sha = env.get("V4_SOURCE_SHA") if restoring else env["GITHUB_SHA"]
     require(generation == 1 and data["schema"] == "v4.1" and data["source"] == source and
-            data["sha"] == env["GITHUB_SHA"] and data["settings"] == SETTINGS, "source_mismatch")
+            data["sha"] == sha and data["settings"] == SETTINGS, "source_mismatch")
     require(all(re.fullmatch("[0-9a-f]{64}", data[k]) for k in ("salt", "machine", "pin"))
             and scoped(data["state"]) == data["state"], "scope_mismatch")
-    same_machine = hmac.compare_digest(tag(data["salt"], "machine", env["COMPUTERNAME"]), data["machine"])
-    require((source != env["GITHUB_RUN_ID"]) == restoring and same_machine != restoring, "runner_mismatch")
+    # GitHub-hosted Windows images can share COMPUTERNAME. Compare Actions runner
+    # IDs in the workflow. The machine tag only binds the local publication step.
+    if restoring:
+        require(source != env["GITHUB_RUN_ID"] and env.get("V4_DISTINCT_RUNNER") == "yes", "runner_mismatch")
+    else:
+        require(source == env["GITHUB_RUN_ID"] and hmac.compare_digest(
+            tag(data["salt"], "machine", env["COMPUTERNAME"]), data["machine"]), "runner_mismatch")
     return data
 
 

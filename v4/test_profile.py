@@ -22,7 +22,8 @@ def env(restore=False):
                 GITHUB_RUN_ATTEMPT="1", RUNNER_OS="Windows", RUNNER_ENVIRONMENT="github-hosted",
                 GITHUB_WORKFLOW_REF=f"{gp.REPO}/.github/workflows/{workflow}.yml@refs/heads/main",
                 GITHUB_SHA="a"*40, GITHUB_RUN_ID="202" if restore else "101", V4_SOURCE_RUN="101",
-                COMPUTERNAME="Second" if restore else "First", V3_GIST_ID="a"*32,
+                COMPUTERNAME="SharedImage", V3_GIST_ID="a"*32,
+                V4_SOURCE_SHA="a"*40, V4_DISTINCT_RUNNER="yes",
                 V3_KEY=base64.b64encode(bytes(range(32))).decode())
 
 
@@ -47,7 +48,7 @@ class Profiles(unittest.TestCase):
         data = gp.unpack(self.vault, self.blob, "101", env(True), restoring=True)
         self.assertTrue(gp.matches(data, "test-name"))
         self.assertFalse(gp.matches(data, "another"))
-        for change in [dict(GITHUB_SHA="f"*40),dict(GITHUB_RUN_ID="101"),dict(COMPUTERNAME="First")]:
+        for change in [dict(V4_SOURCE_SHA="f"*40),dict(GITHUB_RUN_ID="101"),dict(V4_DISTINCT_RUNNER="no")]:
             with self.assertRaises(gp.Stop):
                 gp.unpack(self.vault, self.blob, "101", {**env(True), **change}, restoring=True)
         with self.assertRaises(gp.Stop):
@@ -71,7 +72,7 @@ class Profiles(unittest.TestCase):
         with patch.object(gp.Gist, "read", return_value=Snapshot("v1", self.blob)), \
                 patch.object(gp.Gist, "write") as write, patch.object(restore, "sync_playwright") as pw:
             with self.assertRaisesRegex(gp.Stop, "runner_mismatch"):
-                restore.check({**env(True), "COMPUTERNAME": "First"})
+                restore.check({**env(True), "V4_DISTINCT_RUNNER": "no"})
             pw.assert_not_called()
             write.assert_not_called()
 

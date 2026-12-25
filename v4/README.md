@@ -70,7 +70,7 @@ $sourceRun = Read-Host "首次成功保存配置的运行编号"
 gh workflow run v4-restore.yml --repo Su-Drachen/douyin_auto --ref main --raw-field "source_run=$sourceRun"
 ```
 
-恢复只接受相同代码版本、不同运行编号及不同机器名称。它在空的浏览器配置中导入已验证的站点状态，不注入密码或 Gist 写令牌，不会触发登录、截图、点击会话或回写 Gist。
+恢复时会核对写入作业的提交版本、运行编号和 GitHub 提供的运行器编号。只接受当前版本或已核对的兼容写入版本 `a5960ab`，密文内的版本必须与实际写入作业一致。Windows 机器名称可能复用，因此以不同的 GitHub 运行器编号为准。检查在空的浏览器配置中导入已验证的站点状态，不注入密码或 Gist 写令牌，不会触发登录、截图、点击会话或回写 Gist。
 
 | 运行标记 | 含义 |
 |---|---|

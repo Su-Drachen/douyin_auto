@@ -32,6 +32,7 @@ jobs:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/v2/browser
     steps:
       - name: 核对首次运行的仓库、触发人、版本和结果
+        id: origin
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -44,18 +45,36 @@ jobs:
           $raw = & gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$id" 2>$null
           if ($LASTEXITCODE -ne 0) { throw 'Source lookup failed' }
           $source = $raw | ConvertFrom-Json
+          # Keep the audited v4.1 writer compatible with this corrected reader.
+          $writers = @($env:GITHUB_SHA, 'a5960ab8cb3dfa886d8d6902a9056314a77fcc14')
           if ([string]$source.id -cne $id -or
               $source.repository.full_name -cne $env:GITHUB_REPOSITORY -or
               $source.actor.login -cne $env:GITHUB_REPOSITORY_OWNER -or
               $source.triggering_actor.login -cne $env:GITHUB_REPOSITORY_OWNER -or
               $source.event -cne 'workflow_dispatch' -or
               $source.path -cne '.github/workflows/v4-display.yml' -or
-              $source.head_branch -cne 'main' -or $source.head_sha -cne $env:GITHUB_SHA -or
+              $source.head_branch -cne 'main' -or $writers -cnotcontains $source.head_sha -or
               $source.run_attempt -ne 1 -or $source.status -cne 'completed' -or
               $source.conclusion -cne 'success') {
             throw 'Source run not verified'
           }
           Write-Host 'V4_STAGE=source_verified'
+          function Get-HostedRunnerId([string]$number) {
+            $response = & gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$number/jobs" 2>$null
+            if ($LASTEXITCODE -ne 0) { throw 'Runner lookup failed' }
+            $jobs = ($response | ConvertFrom-Json).jobs
+            if ($jobs.Count -ne 1 -or [string]$jobs[0].run_id -cne $number -or
+                $jobs[0].labels -notcontains 'windows-2025' -or [long]$jobs[0].runner_id -le 0) {
+              throw 'Missing runner identity'
+            }
+            return [long]$jobs[0].runner_id
+          }
+          $previous = Get-HostedRunnerId $id
+          $current = Get-HostedRunnerId $env:GITHUB_RUN_ID
+          if ($previous -eq $current) { throw 'Same runner id' }
+          "sha=$($source.head_sha)" >> $env:GITHUB_OUTPUT
+          "distinct=yes" >> $env:GITHUB_OUTPUT
+          Write-Host 'V4_STAGE=distinct_runner_ids'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -71,6 +90,8 @@ jobs:
         timeout-minutes: 5
         env:
           V4_SOURCE_RUN: ${{ inputs.source_run }}
+          V4_SOURCE_SHA: ${{ steps.origin.outputs.sha }}
+          V4_DISTINCT_RUNNER: ${{ steps.origin.outputs.distinct }}
           V3_KEY: ${{ secrets.V3_KEY }}
           V3_GIST_ID: ${{ secrets.V3_GIST_ID }}
         run: python -B -u v4/restore.py
