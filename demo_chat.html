@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>续火花 · 离线演练</title>
+  <style>
+    :root { color-scheme: dark; font: 15px/1.5 "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; height: 100vh; min-height: 380px; min-width: 720px; overflow: hidden;
+      display: grid; grid-template-columns: 304px 1fr; color: #f4f4fa; background: #232530;
+    }
+    svg { display: block; flex: none; }
+    button { padding: 0; border: 0; font: inherit; color: inherit; background: transparent; cursor: pointer; }
+    button:focus-visible { outline: 2px solid #8ac6ff; outline-offset: -3px; }
+    aside { display: flex; flex-direction: column; box-shadow: inset -1px 0 #ffffff14; }
+    header { height: 60px; display: flex; align-items: center; padding: 0 16px; gap: 10px; border-bottom: 1px solid #ffffff14; }
+    aside header { justify-content: space-between; }
+    h1 { font-size: 18px; margin: 0; }
+    .badge { border: 1px solid #84e6c22b; border-radius: 20px; color: #95eccf; background: #71efc30d; font-size: 12px; padding: 3px 10px; }
+    .badge::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 7px; vertical-align: 2px; border-radius: 50%; background: currentColor; }
+    .contact { display: flex; width: 100%; height: 67px; align-items: center; gap: 12px; padding: 0 16px; text-align: left; }
+    .contact[data-testid] { background: #ffffff08; }
+    .contact:hover { background: #ffffff0f; }
+    .contact[aria-pressed=true] { background: #3e404c; }
+    .contact .summary { display: grid; grid-template-columns: 1fr auto; min-width: 0; flex: 1; align-items: center; row-gap: 4px; }
+    .summary b { font-size: 15px; }
+    .summary small { color: #b5b8c7; font-size: 12px; }
+    .preview { grid-column: 1 / -1; font-size: 13px; color: #a6a9b9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .info { color: #a6a9b9; font-size: 13px; margin: auto 18px 20px; }
+    main { min-width: 0; min-height: 0; display: grid; grid-template-rows: 60px 1fr 76px; }
+    main header { gap: 9px; }
+    main header strong { font-size: 16px; }
+    .streak { font-family: "Segoe UI Emoji", sans-serif; font-size: 13px; color: #f5aa72; }
+    .status { color: #b1b4c2; margin-left: auto; font-size: 13px; }
+    #thread { padding: 0 24px 8px 16px; overflow: auto; scrollbar-width: thin; scrollbar-color: #51515f transparent; }
+    .time { text-align: center; color: #9b9eac; margin: 24px 0; font-size: 13px; }
+    .line { display: flex; align-items: start; gap: 10px; margin: 18px 0; }
+    .mine { flex-direction: row-reverse; }
+    .bubble { max-width: 68%; border-radius: 4px 14px 14px 14px; padding: 9px 14px; white-space: pre-wrap; overflow-wrap: anywhere; background: #40424e; }
+    .mine .bubble { background: #137be4; color: #fff; border-radius: 14px 4px 14px 14px; }
+    .composer { align-self: center; height: 44px; display: flex; align-items: center; gap: 10px; margin: 0 16px; padding: 0 12px 0 17px; background: #444651; border-radius: 24px; }
+    .composer:focus-within { box-shadow: inset 0 0 0 1px #ffffff38; }
+    #editor { flex: 1; min-width: 0; line-height: 32px; height: 32px; overflow: hidden; white-space: pre; outline: none; }
+    #editor:empty::before { content: attr(aria-placeholder); color: #bdbfcb; pointer-events: none; }
+    #send { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; background: #ff4163; }
+    #send:disabled { opacity: .35; cursor: default; }
+    #send:enabled:hover { background: #ff5b78; }
+  </style>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="pine" viewBox="0 0 48 48">
+        <circle cx="24" cy="24" r="24" fill="#95d4bd"/>
+        <circle cx="33" cy="14" r="6" fill="#fff3b7"/>
+        <path d="M22 40v-9" stroke="#6b4941" stroke-width="4" stroke-linecap="round"/>
+        <path fill="#256155" d="M22 8 11 23h5L8 35h28l-9-12h6Z"/>
+        <path fill="#408978" d="M22 8 11 23h5L8 35h14Z"/>
+      </symbol>
+      <symbol id="sun" viewBox="0 0 48 48">
+        <circle cx="24" cy="24" r="24" fill="#ffe1b4"/>
+        <circle cx="24" cy="27" r="14" fill="#fc943d"/>
+        <path fill="#629863" d="M24 15q1-11 13-9-3 9-13 9"/>
+        <path d="M15 26q1-5 5-7" fill="none" stroke="#ffe2a8" stroke-linecap="round" stroke-width="3"/>
+      </symbol>
+      <symbol id="moon" viewBox="0 0 48 48">
+        <circle cx="24" cy="24" r="24" fill="#9590dc"/>
+        <path fill="#fff4ce" d="M20 9a15 15 0 1 0 19 19A15 15 0 0 1 20 9Z"/>
+        <path fill="#fff" d="m31 9 2 5 5 2-5 2-2 5-2-5-5-2 5-2Z"/>
+      </symbol>
+    </defs>
+  </svg>
+  <aside>
+    <header><h1>消息</h1><span class="badge">离线演练</span></header>
+    <button class="contact" data-testid="pinned-row" data-avatar="pine" aria-pressed="false">
+      <svg width="48" height="48" aria-hidden="true"><use href="#pine"/></svg>
+      <span class="summary"><b>松果同学</b><small>置顶</small><span class="preview"></span></span>
+    </button>
+    <button class="contact" data-avatar="sun" aria-pressed="true">
+      <svg width="48" height="48" aria-hidden="true"><use href="#sun"/></svg>
+      <span class="summary"><b>半夏</b><span class="preview"></span></span>
+    </button>
+    <p class="info">消息仅在本页显示，刷新后清空。</p>
+  </aside>
+  <main>
+    <header>
+      <svg width="36" height="36" aria-hidden="true"><use id="avatar" href="#sun"/></svg>
+      <strong data-testid="chat-name"></strong><span class="streak"></span>
+      <span class="status" role="status">本地测试，不会发给真实好友</span>
+    </header>
+    <div id="thread" role="log"></div>
+    <div class="composer">
+      <div id="editor" contenteditable="true" data-slate-editor="true" role="textbox" aria-label="发送消息" aria-placeholder="发送消息" spellcheck="false"></div>
+      <button id="send" aria-label="发送" disabled>
+        <svg width="22" height="22" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M11 18V4M5 10l6-6 6 6"/>
+        </svg>
+      </button>
+    </div>
+  </main>
+  <script>
+    const contacts = [...document.querySelectorAll('.contact')];
+    const title = document.querySelector('[data-testid="chat-name"]');
+    const thread = document.querySelector('#thread');
+    const editor = document.querySelector('#editor');
+    const send = document.querySelector('#send');
+    const historyByRow = [
+      [{ text: '周末去山里走走吗？' }, { mine: true, text: '好啊，带上相机！' }, { text: '那就周六见 🌲' }],
+      [{ text: '今天的晚霞好漂亮。' }, { mine: true, text: '我也看到了！' }, { text: '像一颗剥开的橘子 🍊' }]
+    ];
+    let selected;
+
+    function drawBubble(message) {
+      const line = document.createElement('div');
+      line.className = message.mine ? 'line mine' : 'line';
+      const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      icon.setAttribute('width', '36');
+      icon.setAttribute('height', '36');
+      const use = document.createElementNS(icon.namespaceURI, 'use');
+      use.setAttribute('href', message.mine ? '#moon' : '#' + contacts[selected].dataset.avatar);
+      icon.append(use);
+      const bubble = document.createElement('div');
+      bubble.className = 'bubble';
+      bubble.textContent = message.text;
+      if (message.recipient) {
+        bubble.dataset.testid = 'outgoing';
+        bubble.dataset.recipient = message.recipient;
+      }
+      line.append(icon, bubble);
+      thread.append(line);
+      thread.scrollTop = thread.scrollHeight;
+    }
+
+    function openChat(index) {
+      selected = index;
+      contacts.forEach((row, i) => {
+        row.setAttribute('aria-pressed', String(i === index));
+        row.querySelector('.preview').textContent = historyByRow[i].at(-1).text;
+      });
+      title.textContent = contacts[index].querySelector('b').textContent;
+      document.querySelector('#avatar').setAttribute('href', '#' + contacts[index].dataset.avatar);
+      document.querySelector('.streak').textContent = index === 0 ? '🔥 21' : '🔥 8';
+      document.querySelector('.status').textContent = '本地测试，不会发给真实好友';
+      thread.innerHTML = '<div class="time">今天</div>';
+      historyByRow[index].forEach(drawBubble);
+      editor.replaceChildren();
+      send.disabled = true;
+    }
+
+    contacts.forEach((row, index) => row.addEventListener('click', () => openChat(index)));
+    editor.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.isComposing) e.preventDefault();
+    });
+    editor.addEventListener('beforeinput', e => {
+      if (e.inputType === 'insertParagraph' || e.inputType === 'insertLineBreak') e.preventDefault();
+    });
+    editor.addEventListener('input', () => {
+      send.disabled = !editor.textContent.trim();
+    });
+    send.addEventListener('click', () => {
+      const text = editor.textContent;
+      if (!text.trim()) return;
+      const message = { text, mine: true, recipient: title.textContent };
+      historyByRow[selected].push(message);
+      drawBubble(message);
+      contacts[selected].querySelector('.preview').textContent = text;
+      editor.replaceChildren();
+      send.disabled = true;
+      document.querySelector('.status').textContent = '已在本页模拟发送';
+    });
+    openChat(1);
+  </script>
+</body>
+</html>

@@ -1,0 +1,3 @@
+playwright==1.66.1
+comtypes==1.5.1
+pillow==13.0.0

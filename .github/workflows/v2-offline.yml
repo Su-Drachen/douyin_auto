@@ -1,0 +1,68 @@
+name: V2 离线验证
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/v2-offline.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows · Chromium
+    runs-on: windows-2025
+    timeout-minutes: 12
+    env:
+      PYTHONUTF8: "1"
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/v2/browser
+    steps:
+      - name: 检出测试代码
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 准备 Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: 安装依赖
+        run: 'python -m pip install --only-binary=:all: -r requirements.txt'
+
+      - name: 安装 Chromium
+        id: browser
+        run: python -m playwright install --no-shell chromium
+
+      - name: 核对模拟页面状态和浏览器重启
+        id: restart
+        run: python -B -u v2/test_offline.py -v
+
+      - name: 检查唯一置顶和停止条件
+        id: pinned
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
+        run: python -B -u v2/test_pinned.py
+
+      - name: 在虚构会话中验证 Win32 鼠标、键盘和防重复提交
+        id: desktop
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
+        timeout-minutes: 2
+        run: python -B -u v2/test_desktop.py --desktop
+
+      - name: 汇总离线结果
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          @'
+          ## V2 离线验证
+
+          | 检查 | 结果 |
+          | --- | --- |
+          | 安装 Chromium | ${{ steps.browser.outcome }} |
+          | 同一次作业内重启 Chromium 并读回模拟数据 | ${{ steps.restart.outcome }} |
+          | 置顶识别、切换和停止条件 | ${{ steps.pinned.outcome }} |
+          | Win32 点击、中文和表情输入、只提交一次 | ${{ steps.desktop.outcome }} |
+
+          全部使用临时浏览器目录和虚构会话。未验证抖音登录、跨作业状态保留或真实消息送达。
+          '@ | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8

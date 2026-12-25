@@ -1,0 +1,9 @@
+.venv/
+.local/
+__pycache__/
+*.pyc
+.pytest_cache/
+demo-result.png
+v2/browser/
+.idea/
+/v2-actions.zip
