@@ -2,6 +2,7 @@
 
 import argparse
 from hashlib import sha256
+import os
 from pathlib import Path
 import time
 import unicodedata

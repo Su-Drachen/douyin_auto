@@ -73,14 +73,19 @@ class MockPageInput:
 
 
 def wait_for_window(page, pid):
+    if page.url != URL:
+        raise AssertionError("拒绝修改非演练页面的标题")
+    marker = f"V2-offline-{pid}-"
+    page.evaluate("prefix => { document.title = prefix + document.title; }", marker)
     page.bring_to_front()
     print("模拟页尺寸与焦点", page.evaluate("() => [innerWidth, innerHeight, document.hasFocus()]"))
     deadline = time.monotonic() + 6
-    while not find_window("", ("chrome.exe",), pid=pid):
+    while not find_window(marker, ("chrome.exe",), pid=pid):
         if time.monotonic() >= deadline:
             report_browser_windows(pid)
             raise RuntimeError("等待 6 秒后仍无唯一可见的 Chromium 窗口，未进行系统输入。")
         page.wait_for_timeout(200)
+    return marker
 
 
 def report_browser_windows(pid):
@@ -129,8 +134,8 @@ class LocalInput(unittest.TestCase):
                 page.goto(URL)
                 page.evaluate(MOCK, TEXT)
                 if physical:
-                    wait_for_window(page, pid)
-                    ui = Desktop(page, pid, lambda url: url == URL)
+                    marker = wait_for_window(page, pid)
+                    ui = Desktop(page, pid, lambda url: url == URL, window_title=marker)
                 else:
                     ui = MockPageInput(page)
                 chat = Chat.from_pinned(ui)

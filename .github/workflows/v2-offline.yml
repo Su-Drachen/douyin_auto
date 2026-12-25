@@ -50,7 +50,7 @@ jobs:
         timeout-minutes: 2
         run: python -B -u v2/test_desktop.py --browser
 
-      - name: 在虚构会话中验证 Win32 鼠标、键盘和防重复提交
+      - name: 核对模拟页进程和窗口标题后验证 Win32 鼠标、键盘和防重复提交
         id: desktop
         if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         timeout-minutes: 2

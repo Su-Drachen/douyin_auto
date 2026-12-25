@@ -12,11 +12,11 @@ def ensure(condition, reason):
 
 
 class Desktop:
-    def __init__(self, page, pid, allowed):
+    def __init__(self, page, pid, allowed, *, window_title=""):
         self.page = page
         self.allowed = allowed
         page.bring_to_front()
-        hwnd = find_window("", ("chrome.exe",), pid=pid)
+        hwnd = find_window(window_title, ("chrome.exe",), pid=pid)
         ensure(hwnd, "无法唯一定位 V2 的 Chromium 窗口。")
         self.win = DesktopWindow(hwnd)
         self.win.maximize()
