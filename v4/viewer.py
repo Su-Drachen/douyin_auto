@@ -65,7 +65,7 @@ def unpack(data, purpose="screen"):
             return payload
 
 
-def view_run(executable, sha):
+def view_run(executable, sha, *, verify_password=False):
     from frame import generate, open_frame
 
     deadline = None
@@ -92,8 +92,9 @@ def view_run(executable, sha):
         raise ValueError
     private, public = generate()
     print("DISPATCH", flush=True)
+    extra = ["--raw-field", "verify_password=true"] if verify_password else []
     reply = gh(executable, "workflow", "run", WORKFLOW, "--repo", REPO,
-               "--ref", "main", "--raw-field", f"viewer={public}").decode()
+               "--ref", "main", "--raw-field", f"viewer={public}", *extra).decode()
     run_id, = re.findall(
         rf"(?<!\S)https://github\.com/{re.escape(REPO)}/actions/runs/([1-9][0-9]*)(?!\S)", reply
     )
@@ -149,7 +150,8 @@ def view_run(executable, sha):
         raise TimeoutError
 
     def acknowledge(downloaded_id):
-        run_status()
+        if run_status() != "in_progress":
+            raise ValueError
         current = artifact_id("screen")
         if current is None:
             print("ACK_ALREADY_SENT", flush=True)
@@ -167,10 +169,13 @@ def view_run(executable, sha):
     deadline = time.monotonic() + 300
     downloaded_id, login = receive("screen")
     deadline = time.monotonic() + 300
-    confirmed = display(run_id, login)
+    confirmed = display(run_id, login, verify_password=verify_password)
     del login
     if confirmed:
         acknowledge(downloaded_id)
+    elif verify_password:
+        print("NOT_CONFIRMED", flush=True)
+        return
     print("WAIT_DIAGNOSTIC", flush=True)
     _, diagnostic = receive("diagnostic")
     directory = Path(__file__).resolve().parents[1] / ".local"
@@ -181,7 +186,7 @@ def view_run(executable, sha):
     display(run_id, diagnostic, diagnostic=True)
 
 
-def display(run_id, png, *, diagnostic=False):
+def display(run_id, png, *, diagnostic=False, verify_password=False):
     import tkinter as tk
 
     root = tk.Tk()
@@ -199,11 +204,14 @@ def display(run_id, png, *, diagnostic=False):
     seconds = 60 if diagnostic else 105
     notice = ("诊断画面已保存到本机。可拖动画面查看。"
               if diagnostic else "扫码将登录你自己的 GitHub Actions 云端浏览器。请在手机上核实登录设备，禁止转发。")
+    if verify_password and not diagnostic:
+        notice += "\n点击确认后，若抖音要求身份验证，云端将用本次 Secret 提交一次登录密码。关闭窗口可取消。"
     tk.Label(root, text=notice, fg="#942400", pady=7).pack()
     controls = tk.Frame(root)
     controls.pack(side="bottom", pady=4)
     if not diagnostic:
-        tk.Button(controls, text="手机已确认，查看诊断画面", command=confirm).pack(side="left", padx=6)
+        action = "手机已确认，允许本次密码验证" if verify_password else "手机已确认，查看诊断画面"
+        tk.Button(controls, text=action, command=confirm).pack(side="left", padx=6)
     tk.Button(controls, text=f"关闭窗口  (Esc)   ·   {seconds} 秒后自动关闭",
               command=root.destroy).pack(side="left", padx=6)
     canvas = tk.Canvas(root, width=min(image.width(), root.winfo_screenwidth() - 40),
@@ -226,11 +234,12 @@ def main():
     parser = Arguments(add_help=False, allow_abbrev=False)
     parser.add_argument("--sha", required=True)
     parser.add_argument("--gh", required=True)
+    parser.add_argument("--verify-password", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch("[0-9a-fA-F]{40}", args.sha):
         raise ValueError
     print("CHECK", flush=True)
-    view_run(args.gh, args.sha.lower())
+    view_run(args.gh, args.sha.lower(), verify_password=args.verify_password)
     print("CLOSED", flush=True)
 
 

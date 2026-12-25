@@ -4,14 +4,15 @@ from pathlib import Path
 import os
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import ElementHandle, TimeoutError as PlaywrightTimeoutError, sync_playwright
 import display
 import frame
 import viewer
 import diagnosis
+import password_check
 import redact
 
 SHA = "d" * 40
@@ -19,6 +20,66 @@ FIXTURE = "https://example.invalid/"
 
 
 class DisplayTests(unittest.TestCase):
+    def test_owner_ack_required_to_use_password(self):
+        report, page = Mock(), Mock()
+        with patch.object(password_check, "submit_once") as submit, \
+                patch.object(password_check, "check_outcome") as outcome:
+            for reason in ("deadline", "page"):
+                report.after_scan.return_value = (reason, "verification_required")
+                with self.assertRaisesRegex(display.Stop, "^owner_confirmation_missing$"):
+                    display.confirm_scan(page, report, "fixture")
+                report.after_scan.assert_called_with(page, require_ack=True)
+            report.after_scan.return_value = ("owner", "verification_required")
+            with self.assertRaisesRegex(display.Stop, "^initial_verification_required$"):
+                display.confirm_scan(page, report, None)
+            report.after_scan.return_value = ("owner", "list_ready")
+            display.confirm_scan(page, report, "fixture")
+            submit.assert_not_called()
+            outcome.assert_not_called()
+            report.after_scan.return_value = ("owner", "phone_confirmation_pending")
+            report.observe.return_value = "verification_required"
+            display.confirm_scan(page, report, "fixture")
+            submit.assert_called_once_with(page, "fixture", report.note)
+            outcome.assert_called_once_with(page, report.observe)
+
+    def test_password_only_for_first_process(self):
+        def phase(pw, profile, report, *, first, password=None):
+            self.assertNotIn("V4_LOGIN_PASSWORD", os.environ)
+            self.assertEqual(password, "fixture" if first else None)
+            return (101 if first else 202), "contact"
+
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, VIEWER="fake", V4_PASSWORD_CHECK="true",
+                V4_LOGIN_PASSWORD="fixture"), patch.object(display, "gate"), \
+                patch.object(display, "sync_playwright") as start, patch.object(display, "phase", side_effect=phase) as launch:
+            start.return_value.__enter__.side_effect = lambda: self.assertNotIn("V4_LOGIN_PASSWORD", os.environ)
+            folder = Path(tmp)
+            self.assertEqual(display.run(folder), "restart_pin_match")
+            self.assertEqual(launch.call_count, 2)
+            self.assertEqual((folder / "signals.txt").read_text(), "first_closed\nsecond_closed")
+            self.assertFalse(list(folder.glob("browser-*")))
+
+    def test_take_secret(self):
+        for mode, password, extra, expected in [
+            ("false", "fixture", {}, None),
+            ("true", "fixture", {}, "fixture"),
+            ("invalid", "fixture", {}, "invalid_mode"),
+            ("true", "", {}, "missing_secret"),
+            ("true", "fake\nvalue", {}, "missing_secret"),
+            ("true", "fake\rvalue", {}, "missing_secret"),
+            ("true", "fixture", {"RUNNER_DEBUG": "1"}, "debug_disabled"),
+            ("true", "fixture", {"DEBUG": "pw:api"}, "debug_disabled"),
+            ("true", "fixture", {"PWDEBUG": "1"}, "debug_disabled"),
+        ]:
+            with self.subTest(mode=mode, expected=expected, flags=list(extra)):
+                env = dict(extra, V4_PASSWORD_CHECK=mode, V4_LOGIN_PASSWORD=password)
+                if expected in (None, "fixture"):
+                    self.assertEqual(password_check.take_secret(env), expected)
+                else:
+                    with self.assertRaisesRegex(password_check.Halt, f"^{expected}$"):
+                        password_check.take_secret(env)
+                self.assertEqual(env, extra)
+        self.assertIsNone(password_check.take_secret({}))
+
     def test_method_labels_only_in_verification_panel(self):
         with sync_playwright() as pw, pw.chromium.launch(
                 executable_path=pw.chromium.executable_path, headless=True) as browser:
@@ -184,6 +245,107 @@ class DisplayTests(unittest.TestCase):
                 self.assertEqual(report.after_scan(page),("owner","verification_required"))
                 publish.assert_not_called()
                 self.assertIn("masked_capture_unavailable",report.lines)
+
+
+class PasswordPageTests(unittest.TestCase):
+    # The guarded origin is simulated by a single local response. No requests
+    # may leave the context, including any accidental form submissions.
+    HTML = """<!doctype html><meta charset="utf-8">
+        <section id="options"><h2>身份验证</h2>
+          <button onclick="events.push('choose'); options.hidden=true; panel.hidden=false">
+            <span>验证登录密码</span></button>
+        </section>
+        <section id="panel" hidden><h2>请输入登录密码</h2>
+          <form method="post" onsubmit="event.preventDefault(); events.push('submit'); result.hidden=false">
+            <div><label><input type="password" placeholder="输入登录密码"
+                         oninput="events.push('input')"></label></div>
+            <footer><button onclick="events.push('click')"><span>确认验证</span></button></footer>
+          </form>
+        </section>
+        <p id="result" hidden></p>
+        <script>window.events = []</script>"""
+
+    @classmethod
+    def setUpClass(cls):
+        pw = sync_playwright().start()
+        cls.addClassCleanup(pw.stop)
+        cls.browser = pw.chromium.launch(executable_path=pw.chromium.executable_path, headless=True)
+        cls.addClassCleanup(cls.browser.close)
+
+    def load(self, url=display.verify.CHAT):
+        context = self.browser.new_context(offline=True, service_workers="block")
+        self.addCleanup(context.close)
+        requests = []
+
+        def intercept(route):
+            request = route.request
+            requests.append((request.method, request.url))
+            if len(requests) == 1 and request.is_navigation_request() and requests[0] == ("GET", url):
+                route.fulfill(content_type="text/html; charset=utf-8", body=self.HTML)
+            else:
+                route.abort()
+
+        context.route("**/*", intercept)
+        page = context.new_page()
+        page.goto(url)
+        self.addCleanup(self.assertEqual, requests, [("GET", url)])
+        return page
+
+    def test_nested_form_submitted_once(self):
+        page = self.load()
+        notes = []
+        password_check.submit_once(page, "fixture", notes.append)
+        password_check.check_outcome(page, lambda p, stage: "list_ready")
+        self.assertEqual(page.evaluate("events"), ["choose", "input", "click", "submit"])
+        self.assertEqual(page.locator("input").input_value(), "fixture")
+        self.assertEqual(notes, ["password_option_selected", "password_filled",
+                                 "password_submit_reserved", "password_submitted_once"])
+
+    def test_unsafe_page_stops_before_submission(self):
+        for url, change, reason, events in [
+            (FIXTURE, "", "unexpected_password_page", []),
+            (display.verify.CHAT, "options.append(options.querySelector('button').cloneNode(true))",
+             "password_option_unavailable", []),
+            (display.verify.CHAT, "options.id='captcha'", "further_verification", []),
+            (display.verify.CHAT, "panel.querySelector('form').method='get'", "form_changed", ["choose"]),
+            (display.verify.CHAT, "panel.querySelector('button').formAction='https://example.invalid/'",
+             "form_changed", ["choose"]),
+            (display.verify.CHAT, "panel.append(panel.querySelector('button').cloneNode(true))",
+             "unknown_submit_control", ["choose"]),
+            (display.verify.CHAT, """document.querySelector('input').addEventListener('input',
+                () => { document.querySelector('#panel h2').id = 'captcha' })""",
+             "further_verification", ["choose", "input"]),
+        ]:
+            with self.subTest(reason=reason, events=events):
+                page = self.load(url)
+                if change:
+                    page.evaluate(change)
+                with self.assertRaisesRegex(password_check.Halt, f"^{reason}$"):
+                    password_check.submit_once(page, "fixture", lambda _: None)
+                self.assertEqual(page.evaluate("events"), events)
+
+    def test_rejection_stops_without_retry(self):
+        page = self.load()
+        page.evaluate("result.textContent = '登录密码错误'")
+        password_check.submit_once(page, "fixture", lambda _: None)
+        with self.assertRaisesRegex(password_check.Halt, "^password_rejected_or_limited$"):
+            password_check.check_outcome(page, lambda p, stage: self.fail("rejection must stop"))
+        self.assertEqual(page.evaluate("events"), ["choose", "input", "click", "submit"])
+
+    def test_click_timeout_after_submission_never_retries(self):
+        page = self.load()
+        notes = []
+        click = ElementHandle.click
+
+        def lost_response(button, **kwargs):
+            click(button, **kwargs)
+            raise PlaywrightTimeoutError("fixture")
+
+        with patch.object(ElementHandle, "click", lost_response):
+            with self.assertRaisesRegex(password_check.Halt, "^password_ui_stopped$"):
+                password_check.submit_once(page, "fixture", notes.append)
+        self.assertEqual(page.evaluate("events"), ["choose", "input", "click", "submit"])
+        self.assertEqual(notes[-1], "password_submit_reserved")
 
 
 if __name__ == "__main__":

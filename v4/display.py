@@ -14,6 +14,7 @@ import verify
 import session_check
 from probe_login import probe
 import diagnosis
+import password_check
 import redact
 
 REPO = "Su-Drachen/douyin_auto"
@@ -113,9 +114,9 @@ class Report:
         self.note(diagnosis.summary(stage, state))
         return diagnosis.status(state)
 
-    def after_scan(self, page):
-        # The owner can acknowledge in the local window or through the operator.
-        # An acknowledgement controls timing only and never counts as a login.
+    def after_scan(self, page, *, require_ack=False):
+        # Only the local confirmation can enable the optional verification step.
+        # Page changes can trigger a read-only diagnostic but never a password.
         start = time.monotonic()
         stable, changed = None, start
         reason = "deadline"
@@ -130,7 +131,7 @@ class Report:
             if (self.folder / "ack").exists():
                 reason = "owner"
                 break
-            if current in ("list_ready", "verification_required") and time.monotonic()-changed >= 3:
+            if not require_ack and current in ("list_ready", "verification_required") and time.monotonic()-changed >= 3:
                 reason = "page"
                 break
             page.wait_for_timeout(500)
@@ -160,7 +161,26 @@ def open_chat(page):
     guard(response is not None and response.status < 400, "chat_http_error")
 
 
-def inspect(page, report, *, first):
+def confirm_scan(page, report, password):
+    reason, state = report.after_scan(page, require_ack=password is not None)
+    if password is not None:
+        guard(reason == "owner", "owner_confirmation_missing")
+        # The phone confirmation can reach the browser after the viewer signal.
+        end = time.monotonic() + 15
+        while state in ("login_panel", "phone_confirmation_pending", "no_list_detected") and time.monotonic() < end:
+            page.wait_for_timeout(500)
+            state = report.observe(page, "after_scan")
+        if state == "verification_required":
+            password_check.submit_once(page, password, report.note)
+            password_check.check_outcome(page, report.observe)
+            return
+        guard(state == "list_ready", "unconfirmed_" + state)
+        report.note("password_not_needed")
+    guard(state != "verification_required", "initial_verification_required")
+    guard(reason != "deadline" or state == "list_ready", "unconfirmed_" + state)
+
+
+def inspect(page, report, *, first, allow_reopen=True):
     stage = "initial" if first else "restart"
     deadline = time.monotonic() + 60
     last = None
@@ -184,7 +204,7 @@ def inspect(page, report, *, first):
         if elapsed > 14:
             # A one-time read-only navigation can distinguish a stale login panel
             # from a session that really cannot load the chat page.
-            if stage == "initial" and state in ("outside_chat", "login_panel", "no_list_detected",
+            if allow_reopen and stage == "initial" and state in ("outside_chat", "login_panel", "no_list_detected",
                                                  "search_without_rows"):
                 stage, last = "recheck", None
                 report.note("reopen_chat_once")
@@ -197,7 +217,8 @@ def inspect(page, report, *, first):
     raise Stop(stage + "_unstable")
 
 
-def phase(pw, profile, report, *, first):
+def phase(pw, profile, report, *, first, password=None):
+    guard(first or password is None, "unexpected_restart_secret")
     ctx = pw.chromium.launch_persistent_context(
         str(profile), headless=False, chromium_sandbox=True, viewport=dict(zip(("width","height"),SIZE)),
         device_scale_factor=1, locale="zh-CN", accept_downloads=False, timeout=45000)
@@ -208,12 +229,10 @@ def phase(pw, profile, report, *, first):
         page.set_default_timeout(4000)
         if first:
             screen(page, report.publish)
-            reason, state = report.after_scan(page)
-            guard(state != "verification_required", "initial_verification_required")
-            guard(reason != "deadline" or state == "list_ready", "unconfirmed_" + state)
+            confirm_scan(page, report, password)
         else:
             open_chat(page)
-        return pid, inspect(page, report, first=first)
+        return pid, inspect(page, report, first=first, allow_reopen=password is None)
     finally:
         if pid is None:
             ctx.close()
@@ -225,10 +244,13 @@ def run(folder):
     gate(os.environ)
     report = Report(folder, os.environ.pop("VIEWER"))
     try:
+        # Prevent the Playwright driver and both browser processes inheriting the secret.
+        password = password_check.take_secret(os.environ)
         with TemporaryDirectory(prefix="browser-", dir=folder) as tmp, sync_playwright() as pw:
             profile = Path(tmp)
             guard(not any(profile.iterdir()), "not_fresh")
-            first, name = phase(pw, profile, report, first=True)
+            first, name = phase(pw, profile, report, first=True, password=password)
+            del password
             write_file(folder, "first.ok", b"unique")
             report.note("first_closed")
             second, again = phase(pw, profile, report, first=False)
@@ -244,10 +266,11 @@ if __name__ == "__main__":
     root = Path(os.environ["RUNNER_TEMP"]) / "v4-display"
     try:
         outcome = run(root)
-    except Stop as exc:
+    except (Stop, password_check.Halt) as exc:
         outcome = str(exc)
     except Error:
         outcome = "browser_error"
-    except Exception as exc:
-        outcome = "stopped_" + type(exc).__name__
+    except Exception:
+        outcome = "worker_stopped"
     write_file(root, "result.txt", outcome.encode("ascii"))
+    sys.exit(0 if outcome == "restart_pin_match" else 1)
