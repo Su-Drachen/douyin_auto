@@ -1,0 +1,47 @@
+name: V3 单次刷新核验
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v3-state-single-writer
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: >-
+      github.repository == 'Su-Drachen/douyin_auto' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner &&
+      github.ref == 'refs/heads/main' &&
+      github.run_number == '1' &&
+      github.run_attempt == '1'
+    runs-on: windows-2025
+    environment: v3-state-test
+    timeout-minutes: 10
+    env:
+      PYTHONUTF8: "1"
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/v2/browser
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - name: 安装依赖
+        run: python -m pip install --only-binary=:all: -r v3/requirements.txt
+      - name: 安装 Chromium
+        run: python -m playwright install --no-shell chromium
+      - name: 离线检查
+        run: python -B -u v3/test_store.py
+      - name: 单次提交、刷新和独立复核
+        timeout-minutes: 6
+        env:
+          V3_GIST_ID: ${{ secrets.V3_GIST_ID }}
+          V3_KEY: ${{ secrets.V3_KEY }}
+          V3_GIST_TOKEN: ${{ secrets.V3_GIST_TOKEN }}
+          V3_ONCE: ${{ secrets.V3_ONCE_A865 }}
+        run: python -B -u v3/once_a865.py
